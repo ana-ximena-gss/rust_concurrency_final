@@ -25,3 +25,24 @@ After attempting to read the `CLIENT.md` I was a little confused about the proje
 3. The first step is to run `cargo test --all-targets`.
 4. My goal is to make all the tests pass.
 
+## Cycle 1: Test Run
+
+I ran:
+
+```sh
+cargo test --all-targets
+```
+
+from the repository root. Cargo downloaded the required crates and compiled the project.
+
+The test results showed 18 tests: 10 passed, 7 failed, and 1 was ignored (`compare_solution_with_baseline`).
+
+**Failing tests**
+- `engine::tests::bad_policy`
+- `engine::tests::budget_wait`
+- `engine::tests::gap`
+- `engine::tests::wake`
+- `tests::cpu_budget_limits_expensive_tasks`
+- `tests::producer_follows_a_scheduled_arrival_time`
+- `tests::workers_accept_tasks_when_arrivals_are_slower_than_processing`
+
