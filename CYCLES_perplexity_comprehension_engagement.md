@@ -16,3 +16,12 @@ Before reading `CLIENT.md`, I looked through `src/solution.rs` and the tests in 
 
 The tests cover worker limits, CPU budgets, task timing, waiting for budget, arrival gaps, worker wake-ups, and policy errors. This gave me a general idea of what the project needed to handle.
 
+## Cycle 0: Getting Oriented
+
+After attempting to read the `CLIENT.md` I was a little confused about the project at first, but I understood four main things:
+
+1. My code is in `src/solution.rs`.
+2. I need to update `CYCLES.md` as I work.
+3. The first step is to run `cargo test --all-targets`.
+4. My goal is to make all the tests pass.
+
