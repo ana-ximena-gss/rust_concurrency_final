@@ -270,3 +270,130 @@ The budget-related tests now pass, and the number of failing tests went from 7 t
 
 The remaining problems seem to be related to the manager stopping too early during quiet periods.
 
+## Cycle 6: Keeping the Manager Alive During Quiet Periods
+
+### Looking for Clues
+
+I ran:
+
+```sh
+cargo test --all-targets gap -- --nocapture
+```
+
+`engine::tests::gap` failed because the test expected the manager channel to stay open (`Timeout`) after task 1 finished. Instead, the channel was already disconnected.
+
+The `gap` filter also ran the random-arrival gap test, which passed.
+
+Next, I ran:
+
+```sh
+cargo test --all-targets producer_follows_a_scheduled_arrival_time -- --nocapture
+```
+
+It failed with `index out of bounds: the len is 1 but the index is 1`. This meant that only the first task had been dispatched before the next scheduled arrival.
+
+Then I ran:
+
+```sh
+cargo test --all-targets workers_accept_tasks_when_arrivals_are_slower_than_processing -- --nocapture
+```
+
+It failed because only 1 task finished, when the test expected 3.
+
+### What I Found
+
+The old stop condition was:
+
+```rust
+let d = c.completed > 0 && c.completed == c.arrived;
+e && (z || d)
+```
+
+Here:
+- `e` meant the policy queue was empty.
+- `z` meant all arrivals were closed.
+- `d` meant all jobs that had arrived so far were finished.
+
+The problem was that during a quiet period, `e` and `d` could both be true even when `z` was false.
+
+This caused the manager to stop before the producer had submitted the remaining jobs.
+
+According to `CLIENT.md`, the manager should keep running during quiet periods and only stop after all arrivals are closed and there are no jobs waiting.
+
+### Change and Reasoning
+
+I removed the `d` condition. The new stop condition is:
+
+```rust
+pub(crate) fn should_stop(
+    _c: &Counters,
+    queue_empty: bool,
+    arrivals_closed: bool,
+) -> bool {
+    queue_empty && arrivals_closed
+}
+```
+
+Before, the manager could stop when the queue was empty and all currently arrived jobs were finished.
+
+Now, the manager also checks that arrivals are closed before stopping.
+
+If arrivals are still open, the manager waits for the condition variable to notify it when another job arrives.
+
+### Commands and Results After the Change
+
+I ran:
+
+```sh
+cargo test --all-targets gap -- --nocapture
+```
+
+`engine::tests::gap` passed, and the random-arrival gap test also passed: 2 passed, 0 failed.
+
+I then ran:
+
+```sh
+cargo test --all-targets producer_follows_a_scheduled_arrival_time -- --nocapture
+cargo test --all-targets workers_accept_tasks_when_arrivals_are_slower_than_processing -- --nocapture
+```
+
+Both tests passed.
+
+The logs showed that the manager now waited for and dispatched the later arrivals instead of stopping after the first task.
+
+I checked formatting with:
+
+```sh
+cargo fmt --check
+```
+
+It passed with no output.
+
+Finally, I ran:
+
+```sh
+cargo test --all-targets
+```
+
+The results were `17 passed; 0 failed; 1 ignored`. The ignored test was `compare_solution_with_baseline`.
+
+After reviewing the code, I ran the checks again:
+
+```sh
+cargo fmt --check
+cargo test --all-targets
+git diff --check
+```
+
+Formatting and diff checks passed. The test results were still 18 tests total: 17 passed, 0 failed, and 1 ignored (`compare_solution_with_baseline`).
+
+This confirmed that all tests that normally run were passing. The baseline comparison was still skipped because it is marked as ignored by default.
+
+### Conclusion
+
+The old stop condition treated a temporary quiet period as the end of the workload.
+
+By requiring both an empty queue and closed arrivals, the manager now keeps running until the producer has finished submitting jobs.
+
+All non-ignored acceptance tests now pass.
+
