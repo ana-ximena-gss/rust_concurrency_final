@@ -71,3 +71,34 @@ I compared the requirements in `CLIENT.md` with my code in `src/solution.rs` and
    e && (z || d)
    ```
 
+## Cycle 3: Finding Where to Start
+
+### Clue One: The receiver lock is in the loop condition
+
+In `run_worker`, I found:
+
+```rust
+while let Ok(x) = rx.lock().unwrap().recv() {
+    // ...
+    t.run();
+}
+```
+
+I thought the receiver's mutex guard might stay locked while the worker runs a task. If that happens, other workers cannot receive jobs until the current worker finishes.
+
+### Clue Two: The test output shows only one worker doing the jobs
+
+In the `cpu_budget_limits_expensive_tasks` output, Worker 1 started and finished tasks 1 through 7 one after another.
+
+This supported my suspicion that the receiver lock was preventing other workers from receiving jobs.
+
+### Clue Three: The client expects workers to run in parallel
+
+`CLIENT.md` says that workers should run jobs in parallel, with each worker handling one job at a time.
+
+The test output did not seem to match this requirement.
+
+### Conclusion
+
+I decided to start by checking how the receiver lock works in `run_worker`.
+
