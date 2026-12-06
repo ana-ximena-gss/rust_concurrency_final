@@ -174,3 +174,99 @@ The worker logs before and after the change support my idea that the receiver lo
 
 After fixing that problem, the full test suite still showed a separate problem with budget reservations.
 
+## Cycle 5: Reserving Budget at Dispatch
+
+### Baseline Test and Clue
+
+Before changing the budget code, I ran:
+
+```sh
+cargo test --all-targets budget_wait -- --nocapture
+```
+
+It failed. The output showed the manager dispatching two tasks with a cost of 60 each while reporting `budget 0/100`:
+
+```text
+DISPATCH task 1 ... cost 60 ... budget 0/100
+DISPATCH task 2 ... cost 60 ... budget 0/100
+```
+
+The second task should have waited because the first task already used 60 of the 100 available budget units.
+
+### What I Concluded
+
+I compared `on_dispatch`, `on_start`, and `free_cap`.
+
+I found that:
+- `on_dispatch` did not add the task cost.
+- `on_start` added the cost only after the task started.
+- `free_cap` used `cpu_reserved` to calculate the available budget.
+
+I also checked `finish_task` and found that it already subtracts the task cost when a task finishes.
+
+I concluded that the budget should be reserved when the task is dispatched, not when it starts. This allows the manager to check the remaining budget before dispatching another task. The existing completion code can then release the reservation.
+
+### Change
+
+I updated `on_dispatch` to reserve the task cost and update the peak counters.
+
+I changed `on_start` so that it only increases the started count, and changed `free_cap` to use `CPU_BUDGET`:
+
+```rust
+pub(crate) fn on_dispatch(c: &mut Counters, t: &Task) {
+    c.workers_reserved += 1;
+    c.cpu_reserved += t.cpu_cost;
+    c.dispatched += 1;
+    if c.workers_reserved > c.peak_workers {
+        c.peak_workers = c.workers_reserved;
+    }
+    if c.cpu_reserved > c.peak_cpu {
+        c.peak_cpu = c.cpu_reserved;
+    }
+}
+
+pub(crate) fn on_start(c: &mut Counters, _t: &Task) {
+    c.started += 1;
+}
+```
+
+```rust
+budget: CPU_BUDGET - c.cpu_reserved,
+```
+
+### Commands and Results
+
+After the changes, all four focused tests passed:
+
+```sh
+cargo test --all-targets budget_wait -- --nocapture
+cargo test --all-targets wake -- --nocapture
+cargo test --all-targets bad_policy -- --nocapture
+cargo test --all-targets cpu_budget_limits_expensive_tasks -- --nocapture
+```
+
+Each test reported:
+
+`test result: ok. 1 passed; 0 failed; 0 ignored; 17 filtered out`
+
+In the cost-35 test, the manager dispatched two jobs, reported `budget 70/100`, and waited before dispatching more jobs.
+
+I then ran:
+
+```sh
+cargo test --all-targets
+```
+
+The results improved to 14 passed, 3 failed, and 1 ignored.
+
+The remaining failures were:
+- `engine::tests::gap`
+- `tests::producer_follows_a_scheduled_arrival_time`
+- `tests::workers_accept_tasks_when_arrivals_are_slower_than_processing`
+
+### Conclusion
+
+The budget-related tests now pass, and the number of failing tests went from 7 to 3.
+
+The remaining problems seem to be related to the manager stopping too early during quiet periods.
+
