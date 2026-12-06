@@ -102,3 +102,75 @@ The test output did not seem to match this requirement.
 
 I decided to start by checking how the receiver lock works in `run_worker`.
 
+## Cycle 4: Testing the Receiver-Lock Hypothesis
+
+### Baseline Test
+
+I ran:
+
+```sh
+cargo test --all-targets worker_slots_limit_low_cost_tasks -- --nocapture
+```
+
+The test passed, but the output showed Worker 1 starting and finishing all 20 jobs one after another.
+
+At the 105 ms check, the monitor reported `running 1`. The test finished in 0.40 seconds.
+
+### Clue and Hypothesis
+
+In `run_worker`, I found that `recv()` was inside the `while let` condition:
+
+```rust
+while let Ok(x) = rx.lock().unwrap().recv() {
+    t.run();
+}
+```
+
+I suspected that the receiver lock stayed locked while the worker ran its task. This would prevent other workers from receiving jobs at the same time.
+
+I decided to change the code so that the lock would only be used when receiving a job.
+
+### Change
+
+I moved `recv()` into its own block and handled a closed channel after the block:
+
+```rust
+let received = {
+    let receiver = rx.lock().unwrap();
+    receiver.recv()
+};
+let Ok(x) = received else {
+    break;
+};
+```
+
+Now the mutex guard is released before the worker starts running the job.
+
+### Test After Change
+
+I ran the same test again:
+
+```sh
+cargo test --all-targets worker_slots_limit_low_cost_tasks -- --nocapture
+```
+
+It passed. This time, Workers 1 through 8 started jobs while other jobs were still running.
+
+The test finished in 0.06 seconds.
+
+I also ran:
+
+```sh
+cargo test --all-targets
+```
+
+The results were still 10 passed, 7 failed, and 1 ignored.
+
+The `cpu_budget_limits_expensive_tasks` output showed that the budget reservation reached `210/100`. The three quiet-period tests also still failed.
+
+### Conclusion
+
+The worker logs before and after the change support my idea that the receiver lock was preventing parallel work.
+
+After fixing that problem, the full test suite still showed a separate problem with budget reservations.
+
