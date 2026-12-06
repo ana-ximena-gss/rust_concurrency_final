@@ -46,3 +46,28 @@ The test results showed 18 tests: 10 passed, 7 failed, and 1 was ignored (`compa
 - `tests::producer_follows_a_scheduled_arrival_time`
 - `tests::workers_accept_tasks_when_arrivals_are_slower_than_processing`
 
+## Cycle 2: Comparing Code with the Requirements
+
+I compared the requirements in `CLIENT.md` with my code in `src/solution.rs` and found two problems:
+
+1. `CLIENT.md` says that a job's budget should be reserved when it is dispatched. However, my `on_dispatch` does not reserve the task cost. Instead, `on_start` adds the cost later:
+
+   ```rust
+   pub(crate) fn on_dispatch(c: &mut Counters, _t: &Task) {
+       c.workers_reserved += 1;
+       c.dispatched += 1;
+   }
+
+   pub(crate) fn on_start(c: &mut Counters, t: &Task) {
+       c.started += 1;
+       c.cpu_reserved += t.cpu_cost;
+   }
+   ```
+
+2. `CLIENT.md` says that the manager must keep running during quiet periods until all arrivals are closed. My stop condition can also stop the manager when all jobs that have arrived so far are finished:
+
+   ```rust
+   let d = c.completed > 0 && c.completed == c.arrived;
+   e && (z || d)
+   ```
+
