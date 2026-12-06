@@ -397,3 +397,82 @@ By requiring both an empty queue and closed arrivals, the manager now keeps runn
 
 All non-ignored acceptance tests now pass.
 
+## Cycle 7: Verifying the Requirements
+
+I read through `CLIENT.md` again and checked that the final code follows each task manager requirement.
+
+### Requirement Checks
+
+1. **Reservations last from dispatch until completion.** `on_dispatch` reserves the worker slot and CPU budget when a job is dispatched. `on_start` only increases the started count, so the CPU cost is not added twice. When a task finishes, `finish_task` releases its CPU cost and worker slot. `free_cap` calculates the remaining capacity using `NUM_WORKERS` and `CPU_BUDGET`.
+
+2. **Reservations stay within the limits.** The focused tests and the full-workload comparison confirmed that the maximum worker reservations never go above 8 and the maximum CPU reservations never go above 100. I also checked the generated `monitor.csv`, which showed peaks of exactly 8 worker slots and 100 budget units.
+
+3. **Workers can run jobs in parallel.** In `run_worker`, the receiver mutex guard is only held while calling `recv()`. It is released before `t.run()` starts. I also checked the task timing records and counted how many tasks were running at the same time. The maximum was 8, which matches the worker limit.
+
+4. **Every submitted job is dispatched and finished.** The full-workload comparison confirmed that both policies handled the same 1,000 tasks with matching IDs and properties. Both completed all 1,000 jobs. Each `task_timings.csv` file had 1,001 lines: one header and 1,000 task records. The final solution monitor showed 1,000 arrived, dispatched, started, and completed jobs, with no jobs waiting or reservations remaining.
+
+5. **The manager waits during quiet periods and stops after arrivals close.** `should_stop` now requires both an empty waiting queue and closed arrivals. The gap, scheduled-arrival, and slow-arrival tests all passed after this change and passed again in the full test suite.
+
+6. **The policy follows the dispatch interface.** `push` adds each job to the end of the FIFO queue. `pop` returns the first job only if it fits the available capacity. `len` reports how many jobs are waiting. The policy does not use a separate lock.
+
+### Verification Commands and Results
+
+I ran:
+
+```sh
+cargo test --all-targets
+```
+
+The results were `17 passed; 0 failed; 1 ignored`.
+
+I also ran:
+
+```sh
+cargo fmt --check
+git diff --check
+```
+
+Both checks passed without errors.
+
+Since the default test run skips `compare_solution_with_baseline`, I ran the full-workload comparison separately:
+
+```sh
+cargo test --release compare_solution_with_baseline -- --ignored --nocapture
+```
+
+It passed:
+
+`1 passed; 0 failed; 0 ignored; 17 filtered out`
+
+The test ran the same 1,000 generated jobs through Baseline and Solution. It reported:
+
+```text
+Same 1000 jobs | baseline 42.088 s | solution 42.087 s | time saved +0.00%
+```
+
+The results were saved in:
+
+- Baseline: `runs/1796501515303-34428`
+- Solution: `runs/1796501557394-34428`
+
+I checked that both `task_timings.csv` files had 1,001 lines and both `monitor.csv` files had 408 lines.
+
+The final solution monitor showed that all 1,000 jobs had arrived, been dispatched, started, and finished. There were no jobs waiting and no remaining reservations.
+
+To check that the workers were actually running jobs in parallel, I used this command to count overlapping task times:
+
+```sh
+awk -F, 'NR > 1 { printf "%.6f %d\n", $7, 1; printf "%.6f %d\n", $8, -1 }' runs/1796501557394-34428/task_timings.csv | sort -k1,1n -k2,2n | awk '{ active += $2; if (active > peak) peak = active } END { printf "Maximum overlapping tasks in Solution CSV: %d\n", peak }'
+```
+
+It printed:
+
+`Maximum overlapping tasks in Solution CSV: 8`
+
+### Conclusion
+
+The code checks, acceptance tests, full-workload comparison, and saved records all support that the task manager follows the required guarantees.
+
+The Baseline and Solution finished in almost exactly the same amount of time. This is okay because `CLIENT.md` only requires the comparison to report the completion times, not that Solution must be faster.
+
+Both the normal tests and the ignored baseline comparison passed.
